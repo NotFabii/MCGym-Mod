@@ -12,6 +12,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.FireworkRocketEntity;
 import net.minecraft.world.item.CrossbowItem;
@@ -33,7 +34,7 @@ public final class McGymBotPlayer extends ServerPlayer {
     public final McGymKit kit;
     public final String modelLabel;
     private final McGymPolicy policy;
-    private final boolean deterministic;
+    private final float temperature;
     private final boolean passiveDummy;
     private final boolean showcaseFastShield;
     private Vec3 arenaOrigin;
@@ -59,6 +60,20 @@ public final class McGymBotPlayer extends ServerPlayer {
     private Vec3 trackedOppVel = Vec3.ZERO;
     private McGymBotConnection botConn;
 
+    private int traceTicksRemaining = 0;
+
+    // Lightweight combat telemetry for `/mcgym stats` & log diagnostics
+    private int statSwings = 0;
+    private int statRayHits = 0;
+    private int statDamagedHits = 0;
+    private int statDistMisses = 0;
+    private int statRayMisses = 0;
+    private int statShieldBlocks = 0;
+    private int statIframeBlocks = 0;
+    private double statMissDistSum = 0.0;
+    private double statMissYawSum = 0.0;
+    private double statMissPitchSum = 0.0;
+
     public McGymBotPlayer(
         MinecraftServer server,
         ServerLevel level,
@@ -66,7 +81,7 @@ public final class McGymBotPlayer extends ServerPlayer {
         McGymKit kit,
         McGymPolicy policy,
         String modelLabel,
-        boolean deterministic,
+        float temperature,
         boolean passiveDummy,
         boolean showcaseFastShield,
         Vec3 arenaOrigin,
@@ -76,7 +91,7 @@ public final class McGymBotPlayer extends ServerPlayer {
         this.kit = kit;
         this.policy = policy;
         this.modelLabel = modelLabel;
-        this.deterministic = deterministic;
+        this.temperature = temperature;
         this.passiveDummy = passiveDummy;
         this.showcaseFastShield = showcaseFastShield;
         this.arenaOrigin = arenaOrigin;
@@ -113,6 +128,25 @@ public final class McGymBotPlayer extends ServerPlayer {
 
     public boolean isPaused() {
         return this.paused;
+    }
+
+    public void startTrace(int ticks) {
+        this.traceTicksRemaining = Math.max(0, ticks);
+    }
+
+    public boolean isPassiveDummy() {
+        return this.passiveDummy;
+    }
+
+    @Override
+    public void setHealth(float health) {
+        // Keep Shield Dummy truly immortal even against 150-HP Density V Mace Smashes
+        // (preserves full smash sound, hit flash, shield disable, and Wind Burst II bounce!)
+        if (this.passiveDummy && health < 1.0f) {
+            super.setHealth(1.0f);
+        } else {
+            super.setHealth(health);
+        }
     }
 
     public int getActiveFireworkTicks() {
@@ -183,10 +217,18 @@ public final class McGymBotPlayer extends ServerPlayer {
         if (potionThrowCd > 0) potionThrowCd--;
         if (activeFireworkTicks > 0) {
             if (!this.isFallFlying() || this.onGround() || (activeRocket != null && !activeRocket.isAlive())) {
+                if (activeRocket != null && activeRocket.isAlive()) {
+                    activeRocket.discard();
+                }
                 activeFireworkTicks = 0;
                 activeRocket = null;
             } else {
                 activeFireworkTicks--;
+                if (activeFireworkTicks == 0 && activeRocket != null && activeRocket.isAlive()) {
+                    // Match MCSim's exact 44-tick Duration-3 boost (vanilla rockets roll random 40..51 ticks)
+                    activeRocket.discard();
+                    activeRocket = null;
+                }
             }
         }
 
@@ -196,6 +238,8 @@ public final class McGymBotPlayer extends ServerPlayer {
 
         McGymAction deferredAttackAct = null;
         int desiredSlot = this.getInventory().getSelectedSlot();
+        int preTickAttackTicker = this.attackStrengthTicker;
+        Vec3 preMoveSimEye = McGymObsBuilder.simEyePosition(this);
 
         if (paused || target == null || !target.isAlive() || target.isSpectator()) {
             this.xxa = 0.0f;
@@ -220,7 +264,12 @@ public final class McGymBotPlayer extends ServerPlayer {
 
         // Resolve melee attack AFTER movement/physics (matches MCSim exact tick order: items -> move -> attack!)
         if (deferredAttackAct != null && target != null && target.isAlive() && !this.isUsingItem()) {
-            resolvePostMoveAttack(target, deferredAttackAct);
+            // Player.tick() resets attackStrengthTicker=0 on slot swap BEFORE our post-move attack runs;
+            // preserve pre-swap attack charge for same-tick weapon swaps (matches MCSim / MC 26.4 swap timing!)
+            if (desiredSlot != prevSlot) {
+                this.attackStrengthTicker = preTickAttackTicker + 1;
+            }
+            resolvePostMoveAttack(target, deferredAttackAct, preMoveSimEye);
         }
 
         if (desiredSlot != prevSlot) {
@@ -228,9 +277,10 @@ public final class McGymBotPlayer extends ServerPlayer {
         }
 
         if (passiveDummy) {
-            // Keep practice dummy anchored and immortal; clamp shield disable ONCE on rising edge to 0.5s (10 ticks)
+            // Keep practice dummy anchored on ground and immortal; clamp shield disable ONCE on rising edge to 0.5s (10 ticks)
             this.setDeltaMovement(Vec3.ZERO);
             this.setPos(arenaOrigin.x, arenaOrigin.y, arenaOrigin.z);
+            this.setOnGround(true);
             this.setHealth(this.getMaxHealth());
             ItemStack shieldRef = new ItemStack(Items.SHIELD);
             boolean onCd = this.getCooldowns().isOnCooldown(shieldRef);
@@ -308,7 +358,21 @@ public final class McGymBotPlayer extends ServerPlayer {
 
         // 1. Build exact MCSim observation vector (with real opponent velocity!) and run pure-Java inference
         McGymObsBuilder.build(this, target, trackedOppVel, kit, arenaOrigin, arenaHalf, arenaHeight, obsBuf);
-        McGymAction act = policy.act(obsBuf, deterministic);
+        McGymAction act = policy.act(obsBuf, temperature);
+
+        if (traceTicksRemaining > 0) {
+            traceTicksRemaining--;
+            System.out.printf(
+                "[MCGym Trace] y=%.2f vy=%+.2f gnd=%d ely=%d gld=%d fw=%d sl=%d->%d jmp=%d use=%d atk=%d oppBlk=%d oppGnd=%d proj=%.0f d=%.2f yaw=%.0f/%+.0f pit=%.0f/%+.0f%n",
+                this.getY() - arenaOrigin.y, this.getDeltaMovement().y, this.onGround() ? 1 : 0,
+                this.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA) ? 1 : 0,
+                this.isFallFlying() ? 1 : 0, activeFireworkTicks,
+                this.getInventory().getSelectedSlot(), act.itemSlot,
+                act.jump ? 1 : 0, act.useItem ? 1 : 0, act.attack ? 1 : 0,
+                target.isBlocking() ? 1 : 0, target.onGround() ? 1 : 0, obsBuf[66],
+                obsBuf[38] * 3.0f, this.getYRot(), act.deltaYaw, this.getXRot(), act.deltaPitch
+            );
+        }
 
         // 2. Apply look rotation deltas
         float newYaw = McGymObsBuilder.wrapDegrees(this.getYRot() + McGymObsBuilder.clamp(act.deltaYaw, -60.0f, 60.0f));
@@ -340,6 +404,8 @@ public final class McGymBotPlayer extends ServerPlayer {
         this.setShiftKeyDown(act.sneak);
         boolean canSprint = act.forward > 0 && !act.sneak && !this.isUsingItem() && this.getFoodData().getFoodLevel() > 6;
         this.setSprinting(act.sprint && canSprint);
+        // Sync LivingEntity.speed immediately so sprint/W-tap changes take effect on THIS tick (not 1 tick late!)
+        this.setSpeed((float) this.getAttributeValue(Attributes.MOVEMENT_SPEED));
 
         float mx = act.strafe;
         float mz = act.forward;
@@ -393,17 +459,42 @@ public final class McGymBotPlayer extends ServerPlayer {
         return act.attack ? act : null;
     }
 
-    private void resolvePostMoveAttack(Player target, McGymAction act) {
+    private void resolvePostMoveAttack(Player target, McGymAction act, Vec3 preMoveSimEye) {
         this.swing(InteractionHand.MAIN_HAND, true);
-        boolean inReach = McGymObsBuilder.rayHitsAabb(
-            target.getBoundingBox().inflate(0.12),
-            this.getEyePosition(),
-            this.getLookAngle(),
-            3.0
-        );
+        statSwings++;
+
+        var box = target.getBoundingBox().inflate(0.12);
+        Vec3 postEye = McGymObsBuilder.simEyePosition(this);
+        Vec3 look = this.getLookAngle();
+        boolean inReach = McGymObsBuilder.rayHitsAabb(box, postEye, look, 3.0);
+        if (!inReach && preMoveSimEye.distanceToSqr(postEye) > 0.12) {
+            // High-speed Elytra/Mace dive (>0.35 b/tick): continuous swept eye samples strictly within 3.0m reach
+            inReach = McGymObsBuilder.rayHitsAabb(box, preMoveSimEye.lerp(postEye, 0.67), look, 3.0)
+                || McGymObsBuilder.rayHitsAabb(box, preMoveSimEye.lerp(postEye, 0.33), look, 3.0);
+        }
+
         if (inReach) {
+            statRayHits++;
             boolean wasBlocking = target.isBlocking();
+            boolean wasIframes = target.invulnerableTime > 10;
+            float hpBefore = target.getHealth() + target.getAbsorptionAmount();
+            int prevHurtTime = target.hurtTime;
             this.attack(target);
+            float hpAfter = target.getHealth() + target.getAbsorptionAmount();
+            boolean shieldBlockedAll = wasBlocking && (hpAfter >= hpBefore - 1e-4f);
+            if (shieldBlockedAll) {
+                statShieldBlocks++;
+                // Vanilla MC 1.21.11 sets invulnerableTime=20 & hurtTime=10 even on a 100%-blocked shield hit,
+                // which silences hurt flash/sound/KB on a 1-tick Stun Slam Mace follow-up and feeds OOD hurtTime/invuln
+                // into the neural network on the next tick (MCSim leaves both at 0 on shield block!).
+                target.invulnerableTime = 0;
+                target.hurtTime = 0;
+            } else if (hpAfter < hpBefore - 1e-4f || (target.hurtTime == 10 && prevHurtTime < 10)) {
+                // Counts both HP loss and full-impact hits absorbed by Resistance 255
+                statDamagedHits++;
+            } else if (wasIframes) {
+                statIframeBlocks++;
+            }
             // If Stun Showcase fast-shield mode is enabled, clamp target's 5s shield disable to 0.5s (10 ticks)
             if (kit == McGymKit.STUN_SHOWCASE && showcaseFastShield && wasBlocking) {
                 ItemStack shieldRef = new ItemStack(Items.SHIELD);
@@ -412,8 +503,45 @@ public final class McGymBotPlayer extends ServerPlayer {
                 }
             }
         } else {
+            double dist = Math.sqrt(McGymObsBuilder.aabbDistSqr(target.getBoundingBox(), postEye));
+            if (dist > 3.0) statDistMisses++;
+            else statRayMisses++;
+            statMissDistSum += dist;
+            double dx = target.getX() - this.getX();
+            double dz = target.getZ() - this.getZ();
+            double dh = Math.hypot(dx, dz);
+            double dy = (target.getY() + 0.9) - postEye.y;
+            float tYaw = (float) (Math.atan2(-dx, dz) * (180.0 / Math.PI));
+            float tPitch = (float) (-Math.atan2(dy, Math.max(dh, 1e-5)) * (180.0 / Math.PI));
+            double yErr = Math.abs(McGymObsBuilder.wrapDegrees(tYaw - this.getYRot()));
+            double pErr = Math.abs(tPitch - this.getXRot());
+            statMissYawSum += yErr;
+            statMissPitchSum += pErr;
+            if (dist <= 3.0 && statRayMisses <= 25) {
+                System.out.printf(
+                    "[MCGym AimMiss] %s slot=%d glide=%s fall=%.1f dist=%.2fm yawErr=%.1f pitchErr=%.1f vel=(%.2f,%.2f,%.2f)%n",
+                    this.getGameProfile().name(), this.getInventory().getSelectedSlot(),
+                    this.isFallFlying(), this.fallDistance, dist, yErr, pErr,
+                    this.getDeltaMovement().x, this.getDeltaMovement().y, this.getDeltaMovement().z
+                );
+            }
             this.resetAttackStrengthTicker();
         }
+    }
+
+    public String formatStats() {
+        int misses = statDistMisses + statRayMisses;
+        int closeSwings = statRayHits + statRayMisses;
+        double closePct = closeSwings > 0 ? (100.0 * statRayHits / closeSwings) : 0.0;
+        double allPct = statSwings > 0 ? (100.0 * statRayHits / statSwings) : 0.0;
+        double avgD = misses > 0 ? (statMissDistSum / misses) : 0.0;
+        double avgY = misses > 0 ? (statMissYawSum / misses) : 0.0;
+        double avgP = misses > 0 ? (statMissPitchSum / misses) : 0.0;
+        return String.format(
+            "%s [%s]: swings=%d | closeHit=%d/%d (%.0f%%) | allHit=%.0f%% | hit=%d shield=%d iframe=%d | miss(dist=%d, aim=%d | avgD=%.2fm yaw=%.1fdeg pitch=%.1fdeg)",
+            this.getGameProfile().name(), kit.id, statSwings, statRayHits, closeSwings, closePct, allPct,
+            statDamagedHits, statShieldBlocks, statIframeBlocks, statDistMisses, statRayMisses, avgD, avgY, avgP
+        );
     }
 
     private void handleItemUse(McGymAction act, int slot) {

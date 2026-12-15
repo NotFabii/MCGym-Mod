@@ -41,7 +41,7 @@ public final class BotManager {
         McGymKit kit,
         String preferredModel,
         String botName,
-        boolean deterministic,
+        float temperature,
         boolean autoEquipPlayer,
         boolean autoRespawnEnabled,
         boolean showcaseFastShield,
@@ -86,7 +86,7 @@ public final class BotManager {
 
         McGymBotPlayer bot = createAndPlaceBot(
             server, (ServerLevel) host.level(), cleanName, spawnPos, host.position(),
-            kit, policy, label, deterministic, passiveDummy, showcaseFastShield, arenaOrigin,
+            kit, policy, label, temperature, passiveDummy, showcaseFastShield, arenaOrigin,
             () -> host
         );
         KitLoadout.equip(bot, kit, passiveDummy, false);
@@ -94,7 +94,7 @@ public final class BotManager {
         globalPaused = false;
 
         pendingRespawn = () -> spawnSingle(
-            host, kit, preferredModel, botName, deterministic, autoEquipPlayer,
+            host, kit, preferredModel, botName, temperature, autoEquipPlayer,
             autoRespawnEnabled, showcaseFastShield, passiveDummy, spawnDistance
         );
 
@@ -108,7 +108,7 @@ public final class BotManager {
         ServerPlayer host,
         McGymKit kit,
         String preferredModel,
-        boolean deterministic,
+        float temperature,
         boolean autoRespawnEnabled,
         boolean showcaseFastShield
     ) {
@@ -143,10 +143,17 @@ public final class BotManager {
         double fz = h > 1e-4 ? look.z / h : 1.0;
         double rx = -fz, rz = fx;
 
-        Vec3 center = new Vec3(host.getX() + fx * 10.0, host.getY(), host.getZ() + fz * 10.0);
+        ServerLevel level = (ServerLevel) host.level();
         double halfSep = (kit == McGymKit.MACE || kit == McGymKit.STUN_SHOWCASE) ? 6.0 : 4.0;
-        Vec3 posA = center.add(rx * halfSep, 0.0, rz * halfSep);
-        Vec3 posB = center.add(-rx * halfSep, 0.0, -rz * halfSep);
+        double cx = host.getX() + fx * 10.0;
+        double cz = host.getZ() + fz * 10.0;
+        double ax = cx + rx * halfSep, az = cz + rz * halfSep;
+        double bx = cx - rx * halfSep, bz = cz - rz * halfSep;
+        double ay = findSafeGroundY(level, ax, host.getY(), az);
+        double by = findSafeGroundY(level, bx, host.getY(), bz);
+        Vec3 posA = new Vec3(ax, ay, az);
+        Vec3 posB = new Vec3(bx, by, bz);
+        Vec3 center = new Vec3(cx, Math.min(ay, by), cz);
 
         boolean secondIsDummy = (kit == McGymKit.STUN_SHOWCASE);
         String labelA = policy.header.path().getFileName().toString();
@@ -155,12 +162,12 @@ public final class BotManager {
         final McGymBotPlayer[] ref = new McGymBotPlayer[2];
         ref[0] = createAndPlaceBot(
             server, (ServerLevel) host.level(), "MCGym_Blue", posA, posB,
-            kit, policy, labelA, deterministic, false, showcaseFastShield, secondIsDummy ? posB : center,
+            kit, policy, labelA, temperature, false, showcaseFastShield, secondIsDummy ? posB : center,
             () -> ref[1]
         );
         ref[1] = createAndPlaceBot(
             server, (ServerLevel) host.level(), secondIsDummy ? "Shield_Dummy" : "MCGym_Red", posB, posA,
-            kit, secondIsDummy ? null : policy2, labelB, deterministic, secondIsDummy, showcaseFastShield, secondIsDummy ? posB : center,
+            kit, secondIsDummy ? null : policy2, labelB, temperature, secondIsDummy, showcaseFastShield, secondIsDummy ? posB : center,
             () -> ref[0]
         );
         KitLoadout.equip(ref[0], kit, false);
@@ -169,7 +176,7 @@ public final class BotManager {
         ACTIVE_BOTS.add(ref[1]);
         globalPaused = false;
 
-        pendingRespawn = () -> spawnMirror(host, kit, preferredModel, deterministic, autoRespawnEnabled, showcaseFastShield);
+        pendingRespawn = () -> spawnMirror(host, kit, preferredModel, temperature, autoRespawnEnabled, showcaseFastShield);
 
         host.sendSystemMessage(Component.literal(
             "[MCGym] Spawned 1v1 Mirror (" + kit.displayName + " • " + labelA + ")"
@@ -186,7 +193,7 @@ public final class BotManager {
         McGymKit kit,
         McGymPolicy policy,
         String modelLabel,
-        boolean deterministic,
+        float temperature,
         boolean passiveDummy,
         boolean showcaseFastShield,
         Vec3 arenaOrigin,
@@ -199,7 +206,7 @@ public final class BotManager {
 
         McGymBotPlayer bot = new McGymBotPlayer(
             server, level, profile, kit, policy, modelLabel,
-            deterministic, passiveDummy, showcaseFastShield, arenaOrigin, targetSupplier
+            temperature, passiveDummy, showcaseFastShield, arenaOrigin, targetSupplier
         );
         bot.attachConnection(conn);
 
@@ -218,6 +225,7 @@ public final class BotManager {
     }
 
     public static void onBotDied(McGymBotPlayer deadBot) {
+        if (deadBot.isPassiveDummy()) return;
         if (autoRespawn && pendingRespawn != null && respawnDelayTicks <= 0) {
             respawnDelayTicks = 30; // 1.5s clean pause before auto-respawn
         }
@@ -235,12 +243,34 @@ public final class BotManager {
         syncHud(host.level().getServer(), host);
     }
 
+    public static void startTrace(ServerPlayer host, int ticks) {
+        if (!SingleplayerGuard.isAllowed(host)) return;
+        for (McGymBotPlayer b : ACTIVE_BOTS) {
+            if (!b.isPassiveDummy()) b.startTrace(ticks);
+        }
+        host.sendSystemMessage(Component.literal("[MCGym] Tracing bot ticks to latest.log for " + (ticks / 20.0) + "s.").withStyle(ChatFormatting.YELLOW));
+    }
+
+    public static void printStats(ServerPlayer host) {
+        if (!SingleplayerGuard.isAllowed(host)) return;
+        if (ACTIVE_BOTS.isEmpty()) {
+            host.sendSystemMessage(Component.literal("[MCGym] No active bots.").withStyle(ChatFormatting.GRAY));
+            return;
+        }
+        for (McGymBotPlayer b : ACTIVE_BOTS) {
+            String line = "[MCGym Stats] " + b.formatStats();
+            System.out.println(line);
+            host.sendSystemMessage(Component.literal(line).withStyle(ChatFormatting.AQUA));
+        }
+    }
+
     public static void despawnAll(MinecraftServer server) {
         pendingRespawn = null;
         respawnDelayTicks = 0;
         if (server != null) {
             for (McGymBotPlayer bot : new ArrayList<>(ACTIVE_BOTS)) {
                 try {
+                    System.out.println("[MCGym Stats] " + bot.formatStats());
                     server.getPlayerList().remove(bot);
                     if (bot.getBotConnection() != null) {
                         bot.getBotConnection().closeEmbedded();

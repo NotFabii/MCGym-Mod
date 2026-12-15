@@ -19,7 +19,7 @@ public final class McGymPayloads {
         String modelFile,
         String botName,
         boolean mirror,
-        boolean deterministic,
+        float temperature,
         boolean autoEquipPlayer,
         boolean autoRespawn,
         boolean showcaseFastShield,
@@ -35,7 +35,7 @@ public final class McGymPayloads {
                 buf.writeUtf(p.modelFile);
                 buf.writeUtf(p.botName);
                 buf.writeBoolean(p.mirror);
-                buf.writeBoolean(p.deterministic);
+                buf.writeFloat(p.temperature);
                 buf.writeBoolean(p.autoEquipPlayer);
                 buf.writeBoolean(p.autoRespawn);
                 buf.writeBoolean(p.showcaseFastShield);
@@ -47,7 +47,7 @@ public final class McGymPayloads {
                 buf.readUtf(),
                 buf.readUtf(),
                 buf.readBoolean(),
-                buf.readBoolean(),
+                buf.readFloat(),
                 buf.readBoolean(),
                 buf.readBoolean(),
                 buf.readBoolean(),

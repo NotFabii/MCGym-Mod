@@ -211,8 +211,8 @@ public final class McGymControlScreen extends Screen {
         g.drawString(font, "BOT SETTINGS", rightX, ry, 0xFF64748B, false);
         ry += 12;
 
-        ry = drawToggleRow(g, rightX, ry, rightW, "Policy Sampling", cfg.deterministic ? "ARGMAX" : "NATURAL", !cfg.deterministic, mouseX, mouseY, () -> {
-            cfg.deterministic = !cfg.deterministic;
+        ry = drawToggleRow(g, rightX, ry, rightW, "Policy Sampling", cfg.samplingLabel(), cfg.samplingMode != McGymConfig.SAMPLE_ARGMAX, mouseX, mouseY, () -> {
+            cfg.cycleSamplingMode();
             McGymMod.saveConfig();
         });
         ry = drawToggleRow(g, rightX, ry, rightW, "Auto-Equip My Kit", cfg.autoEquipPlayerKit ? "ON" : "OFF", cfg.autoEquipPlayerKit, mouseX, mouseY, () -> {

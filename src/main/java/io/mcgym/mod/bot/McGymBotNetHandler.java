@@ -32,6 +32,12 @@ public final class McGymBotNetHandler extends ServerGamePacketListenerImpl {
     }
 
     @Override
+    public boolean hasClientLoaded() {
+        // ServerPlayer.isInvulnerableTo() returns true for 60 ticks (3s) until clientLoaded is true!
+        return true;
+    }
+
+    @Override
     protected void keepConnectionAlive() {
         // No-op
     }
@@ -49,9 +55,13 @@ public final class McGymBotNetHandler extends ServerGamePacketListenerImpl {
     private void interceptMotionPacket(Packet<?> packet) {
         if (!(this.player instanceof McGymBotPlayer bot)) return;
         if (packet instanceof ClientboundSetEntityMotionPacket p && p.getId() == bot.getId()) {
-            // Vanilla Player.causeExtraKnockback sends this packet and then reverts ServerPlayer.deltaMovement;
-            // queueing it here restores exact vanilla melee / sprint / arrow knockback!
-            bot.queueServerVelocity(p.getMovement());
+            // Vanilla Player.causeExtraKnockback sends this while bot.hurtMarked == true and then reverts
+            // ServerPlayer.deltaMovement to oldVel; ServerEntity.sendChanges() later sets hurtMarked = false
+            // and broadcasts oldVel. Filtering on bot.hurtMarked ensures we capture real KB and never overwrite
+            // it with ServerEntity's stale reverted-velocity echo!
+            if (bot.hurtMarked) {
+                bot.queueServerVelocity(p.getMovement());
+            }
         } else if (packet instanceof ClientboundExplodePacket p) {
             // Vanilla ServerExplosion sends Wind Burst I/II & Wind Charge impulse exclusively via this packet!
             p.playerKnockback().ifPresent(bot::queueExplosionImpulse);

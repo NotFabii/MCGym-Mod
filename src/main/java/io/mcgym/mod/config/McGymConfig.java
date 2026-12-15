@@ -16,9 +16,13 @@ import java.util.Map;
 public final class McGymConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
+    public static final int SAMPLE_SHARP = 0;   // T=0.40: crisp aim & low air-clicks, zero stuck loops!
+    public static final int SAMPLE_NATURAL = 1; // T=1.00: raw training distribution
+    public static final int SAMPLE_ARGMAX = 2;  // T=0.00: deterministic argmax
+
     public String selectedKit = McGymKit.MACE.id;
     public Map<String, String> selectedModels = new HashMap<>();
-    public boolean deterministic = false;
+    public int samplingMode = SAMPLE_SHARP;
     public boolean autoEquipPlayerKit = true;
     public boolean autoRespawnBot = true;
     public boolean showcaseFastShield = true; // 0.5s (10-tick) shield disable for Stun Showcase
@@ -37,6 +41,26 @@ public final class McGymConfig {
         this.selectedKit = kit.id;
     }
 
+    public float samplingTemperature() {
+        return switch (samplingMode) {
+            case SAMPLE_NATURAL -> 1.0f;
+            case SAMPLE_ARGMAX -> 0.0f;
+            default -> 0.4f;
+        };
+    }
+
+    public String samplingLabel() {
+        return switch (samplingMode) {
+            case SAMPLE_NATURAL -> "NATURAL";
+            case SAMPLE_ARGMAX -> "ARGMAX";
+            default -> "SHARP";
+        };
+    }
+
+    public void cycleSamplingMode() {
+        samplingMode = (samplingMode + 1) % 3;
+    }
+
     public String getModelForKit(McGymKit kit) {
         return selectedModels.getOrDefault(kit.id, kit.defaultModelFile);
     }
@@ -53,6 +77,7 @@ public final class McGymConfig {
                     if (cfg.selectedModels == null) cfg.selectedModels = new HashMap<>();
                     if (cfg.customHotbars == null) cfg.customHotbars = new HashMap<>();
                     if (cfg.spawnDistance < 6 || cfg.spawnDistance > 60) cfg.spawnDistance = 28;
+                    if (cfg.samplingMode < 0 || cfg.samplingMode > 2) cfg.samplingMode = SAMPLE_SHARP;
                     if (cfg.botName == null || cfg.botName.isBlank()) cfg.botName = "MCGym_Bot";
                     return cfg;
                 }

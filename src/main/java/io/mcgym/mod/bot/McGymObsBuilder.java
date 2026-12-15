@@ -74,7 +74,8 @@ public final class McGymObsBuilder {
         out[10] = self.isSprinting() ? 1.0f : 0.0f;
         out[11] = self.isShiftKeyDown() ? 1.0f : 0.0f;
         out[12] = self.getHealth() / 20.0f;
-        out[13] = self.getAttackStrengthScale(0.0f);
+        // doTick() increments attackStrengthTicker +1 before post-move attack runs (matches MCSim end-of-tick +1)
+        out[13] = self.getAttackStrengthScale(1.0f);
         out[14] = self.hurtTime / 10.0f;
         out[15] = Math.max(0.0f, self.invulnerableTime - 10) / 10.0f;
         out[16] = Math.min((float) self.fallDistance / 4.0f, 1.0f);
@@ -96,7 +97,10 @@ public final class McGymObsBuilder {
         float oppVfwd = (float) (ov.x * fwdX + ov.z * fwdZ);
         float oppVrgt = (float) (ov.x * rgtX + ov.z * rgtZ);
 
-        float selfEyeY = (float) self.getEyeY();
+        // MCSim always uses standing (1.62) / crouching (1.27) eye height even while Elytra gliding!
+        // Vanilla getEyeY() drops to 0.40 while gliding, which corrupts pitchErr/aabbDist by +1.22 blocks on dives.
+        Vec3 eyePos = simEyePosition(self);
+        float selfEyeY = (float) eyePos.y;
         float oppMidY = (float) opp.getY() + (opp.isShiftKeyDown() ? 0.75f : 0.9f);
         float targetDy = oppMidY - selfEyeY;
 
@@ -112,7 +116,6 @@ public final class McGymObsBuilder {
         float oppFacingDot = (oppFx * (-rdx) + oppFz * (-rdz)) / Math.max(distHoriz, 1e-5f);
 
         AABB oppBox = opp.getBoundingBox();
-        Vec3 eyePos = self.getEyePosition();
         float aabbDist = (float) Math.sqrt(aabbDistSqr(oppBox, eyePos));
         boolean aimOnTarget = rayHitsAabb(oppBox, eyePos, self.getLookAngle(), 3.0);
 
@@ -176,9 +179,21 @@ public final class McGymObsBuilder {
         out[64] = effectTicks(opp, MobEffects.SPEED) / 1800.0f;
         out[65] = effectTicks(opp, MobEffects.STRENGTH) / 1800.0f;
 
-        // 66..75: Nearest active projectile + kit_id
+        // 66..75: Nearest active combat projectile + kit_id
+        // CRITICAL: Filter strictly to MCSim projectile types (Arrow, SplashPotion, WindCharge, EnderPearl).
+        // Never include FireworkRocketEntity (extends Projectile!) — otherwise the bot's own attached
+        // firework leaks into obs[66..74] and completely corrupts Stun Showcase flight & dive-bombing!
         AABB scanBox = self.getBoundingBox().inflate(32.0);
-        List<Projectile> projs = self.level().getEntitiesOfClass(Projectile.class, scanBox, p -> !p.onGround() && p.isAlive());
+        List<Projectile> projs = self.level().getEntitiesOfClass(
+            Projectile.class,
+            scanBox,
+            p -> !p.onGround() && p.isAlive() && (
+                p instanceof AbstractArrow
+                || p instanceof ThrownSplashPotion
+                || p instanceof WindCharge
+                || p instanceof ThrownEnderpearl
+            )
+        );
         Projectile bestProj = null;
         double bestD2 = Double.MAX_VALUE;
         Projectile ownPearl = null;
@@ -315,12 +330,17 @@ public final class McGymObsBuilder {
         return inst != null ? inst.getDuration() : 0.0f;
     }
 
+    public static Vec3 simEyePosition(Player p) {
+        double eyeH = p.isShiftKeyDown() ? 1.27 : 1.62;
+        return new Vec3(p.getX(), p.getY() + eyeH, p.getZ());
+    }
+
     public static boolean rayHitsAabb(AABB box, Vec3 origin, Vec3 dir, double maxDist) {
         Vec3 end = origin.add(dir.scale(maxDist));
         return box.contains(origin) || box.clip(origin, end).isPresent();
     }
 
-    private static double aabbDistSqr(AABB box, Vec3 p) {
+    public static double aabbDistSqr(AABB box, Vec3 p) {
         double dx = Math.max(0.0, Math.max(box.minX - p.x, p.x - box.maxX));
         double dy = Math.max(0.0, Math.max(box.minY - p.y, p.y - box.maxY));
         double dz = Math.max(0.0, Math.max(box.minZ - p.z, p.z - box.maxZ));

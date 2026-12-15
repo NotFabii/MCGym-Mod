@@ -53,13 +53,13 @@ public final class McGymMod implements ModInitializer {
                 McGymKit kit = McGymKit.fromId(payload.kitId());
                 if (payload.mirror()) {
                     BotManager.spawnMirror(
-                        player, kit, payload.modelFile(), payload.deterministic(),
+                        player, kit, payload.modelFile(), payload.temperature(),
                         payload.autoRespawn(), payload.showcaseFastShield()
                     );
                 } else {
                     BotManager.spawnSingle(
                         player, kit, payload.modelFile(), payload.botName(),
-                        payload.deterministic(), payload.autoEquipPlayer(),
+                        payload.temperature(), payload.autoEquipPlayer(),
                         payload.autoRespawn(), payload.showcaseFastShield(), payload.passiveDummy(),
                         payload.spawnDistance()
                     );
@@ -154,6 +154,20 @@ public final class McGymMod implements ModInitializer {
                         p.sendSystemMessage(Component.literal("[MCGym] Saved custom " + CONFIG.getKit().displayName + " layout (" + n + " items).").withStyle(ChatFormatting.GREEN));
                         return 1;
                     }))
+                .then(Commands.literal("stats")
+                    .executes(c -> {
+                        ServerPlayer p = c.getSource().getPlayerOrException();
+                        if (!SingleplayerGuard.isAllowed(p)) return 0;
+                        BotManager.printStats(p);
+                        return 1;
+                    }))
+                .then(Commands.literal("trace")
+                    .executes(c -> {
+                        ServerPlayer p = c.getSource().getPlayerOrException();
+                        if (!SingleplayerGuard.isAllowed(p)) return 0;
+                        BotManager.startTrace(p, 100);
+                        return 1;
+                    }))
             );
         });
     }
@@ -165,9 +179,9 @@ public final class McGymMod implements ModInitializer {
         }
         String modelFile = CONFIG.getModelForKit(kit);
         if (mirror) {
-            BotManager.spawnMirror(p, kit, modelFile, CONFIG.deterministic, CONFIG.autoRespawnBot, CONFIG.showcaseFastShield);
+            BotManager.spawnMirror(p, kit, modelFile, CONFIG.samplingTemperature(), CONFIG.autoRespawnBot, CONFIG.showcaseFastShield);
         } else {
-            BotManager.spawnSingle(p, kit, modelFile, CONFIG.botName, CONFIG.deterministic, CONFIG.autoEquipPlayerKit, CONFIG.autoRespawnBot, CONFIG.showcaseFastShield, CONFIG.botPassiveDummy, CONFIG.spawnDistance);
+            BotManager.spawnSingle(p, kit, modelFile, CONFIG.botName, CONFIG.samplingTemperature(), CONFIG.autoEquipPlayerKit, CONFIG.autoRespawnBot, CONFIG.showcaseFastShield, CONFIG.botPassiveDummy, CONFIG.spawnDistance);
         }
         return 1;
     }

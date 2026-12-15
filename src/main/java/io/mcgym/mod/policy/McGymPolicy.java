@@ -228,12 +228,24 @@ public final class McGymPolicy {
     }
 
     public McGymAction act(float[] obs, boolean deterministic) {
+        return act(obs, deterministic ? 0.0f : 1.0f);
+    }
+
+    /**
+     * Samples actions with temperature scaling:
+     *   - temperature <= 0.0f : deterministic ARGMAX
+     *   - temperature == 0.4f : SHARP (low wasted clicks, zero stuck loops)
+     *   - temperature == 1.0f : NATURAL (training distribution)
+     */
+    public McGymAction act(float[] obs, float temperature) {
         float[] lg = forwardLogits(obs);
         int[] indices = new int[nvec.length];
         int off = 0;
+        boolean argmax = (temperature <= 1e-4f);
+        float invTemp = argmax ? 1.0f : (1.0f / temperature);
         for (int head = 0; head < nvec.length; head++) {
             int k = nvec[head];
-            if (deterministic) {
+            if (argmax) {
                 int best = 0;
                 float bestVal = lg[off];
                 for (int i = 1; i < k; i++) {
@@ -250,7 +262,7 @@ public final class McGymPolicy {
                 }
                 float sum = 0.0f;
                 for (int i = 0; i < k; i++) {
-                    float p = (float) Math.exp(lg[off + i] - maxL);
+                    float p = (float) Math.exp((lg[off + i] - maxL) * invTemp);
                     probs[i] = p;
                     sum += p;
                 }

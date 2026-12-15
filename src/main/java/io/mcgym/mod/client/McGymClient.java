@@ -127,7 +127,7 @@ public final class McGymClient implements ClientModInitializer {
             cfg.getModelForKit(kit),
             cfg.botName,
             mirror,
-            cfg.deterministic,
+            cfg.samplingTemperature(),
             cfg.autoEquipPlayerKit,
             cfg.autoRespawnBot,
             cfg.showcaseFastShield,

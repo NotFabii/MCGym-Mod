@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "mcgym_bots",
+  "version": "${version}",
+  "name": "MCGym Singleplayer Bots",
+  "description": "Spawn neural-network PvP bots (Sword, Axe, DiaPot, ElyMace, Stun Showcase) exclusively in Singleplayer worlds. Multiplayer spawning and local player control are strictly disabled.",
+  "authors": ["NotFabii"],
+  "contact": {
+    "homepage": "https://github.com/NotFabii/MCGym-Mod",
+    "sources": "https://github.com/NotFabii/MCGym-Mod"
+  },
+  "license": "MIT",
+  "icon": "assets/mcgym_bots/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "main": [
+      "io.mcgym.mod.McGymMod"
+    ],
+    "client": [
+      "io.mcgym.mod.client.McGymClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

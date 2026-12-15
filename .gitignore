@@ -1,0 +1,15 @@
+# Gradle & IDE
+.gradle/
+build/
+run/
+out/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Never commit trained neural model weights!
+*.mcgym
+*.pt
+*.onnx
+*.mp4

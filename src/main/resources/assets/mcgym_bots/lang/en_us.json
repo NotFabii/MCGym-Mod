@@ -1,0 +1,7 @@
+{
+  "key.category.mcgym_bots.main": "MCGym Singleplayer Bots",
+  "key.mcgym_bots.open_ui": "Open Bot Control Menu",
+  "key.mcgym_bots.quick_spawn": "Quick Spawn Bot",
+  "key.mcgym_bots.despawn": "Despawn All Bots",
+  "key.mcgym_bots.toggle_pause": "Pause / Resume Bot AI"
+}

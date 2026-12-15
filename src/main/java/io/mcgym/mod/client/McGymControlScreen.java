@@ -24,7 +24,8 @@ import java.util.List;
  */
 public final class McGymControlScreen extends Screen {
     private static final int PANEL_W = 472;
-    private static final int PANEL_H = 292;
+    private static final int PANEL_H_SP = 356;
+    private static final int PANEL_H_MP = 384;
 
     private record ClickRegion(int x, int y, int w, int h, boolean enabled, Runnable onClick) {
         boolean contains(double mx, double my) {
@@ -36,6 +37,7 @@ public final class McGymControlScreen extends Screen {
     private List<McGymPolicy.Header> kitModels = List.of();
     private int panelX;
     private int panelY;
+    private int panelH = PANEL_H_SP;
     private String statusToast = "";
     private long statusToastUntil = 0L;
 
@@ -45,8 +47,10 @@ public final class McGymControlScreen extends Screen {
 
     @Override
     protected void init() {
+        boolean spAllowed = McGymClient.isClientInSingleplayer(Minecraft.getInstance());
+        this.panelH = spAllowed ? PANEL_H_SP : PANEL_H_MP;
         this.panelX = (this.width - PANEL_W) / 2;
-        this.panelY = (this.height - PANEL_H) / 2;
+        this.panelY = Math.max(8, (this.height - this.panelH) / 2);
         refreshModels();
     }
 
@@ -84,11 +88,12 @@ public final class McGymControlScreen extends Screen {
 
         int px = panelX;
         int py = panelY;
+        int ph = this.panelH;
 
         // Main dark-slate glass card + glowing top accent line
-        g.fill(px, py, px + PANEL_W, py + PANEL_H, 0xEE0B1120);
+        g.fill(px, py, px + PANEL_W, py + ph, 0xEE0B1120);
         g.fill(px, py, px + PANEL_W, py + 2, selKit.accentColor);
-        McGymHudOverlay.drawBorder(g, px, py, PANEL_W, PANEL_H, 0xFF1E293B);
+        McGymHudOverlay.drawBorder(g, px, py, PANEL_W, ph, 0xFF1E293B);
 
         // Header bar
         g.fill(px + 1, py + 2, px + PANEL_W - 1, py + 34, 0xFF0F172A);
@@ -230,50 +235,68 @@ public final class McGymControlScreen extends Screen {
             cfg.showHud = !cfg.showHud;
             McGymMod.saveConfig();
         });
+        ry = drawToggleRow(g, rightX, ry, rightW, "Spawn Distance", cfg.spawnDistance + "m", true, mouseX, mouseY, () -> {
+            int[] dists = {12, 20, 28, 36};
+            int next = dists[0];
+            for (int i = 0; i < dists.length; i++) {
+                if (dists[i] == cfg.spawnDistance) {
+                    next = dists[(i + 1) % dists.length];
+                    break;
+                }
+            }
+            cfg.spawnDistance = next;
+            McGymMod.saveConfig();
+        });
 
-        ry += 6;
+        ry += 5;
         g.drawString(font, "SINGLEPLAYER ACTIONS", rightX, ry, 0xFF64748B, false);
-        ry += 12;
+        ry += 11;
+
+        // Pre-Fight Kit Prep Row: Equip Kit | Save My Hotbar Layout
+        int halfR = (rightW - 4) / 2;
+        boolean hasCustom = cfg.customHotbars.containsKey(selKit.id);
+        drawActionButton(g, rightX, ry, halfR, 20, "Equip Kit", 0xFF1E293B, 0xFF475569, 0xFFE2E8F0, spAllowed, mouseX, mouseY, () -> {
+            ClientPlayNetworking.send(new McGymPayloads.EquipKitPayload(selKit.id, false, false));
+            toast(hasCustom ? "Equipped (your saved layout)" : "Equipped " + selKit.displayName);
+        });
+        drawActionButton(g, rightX + halfR + 4, ry, halfR, 20, hasCustom ? "✓ Save Layout" : "Save Layout",
+            hasCustom ? 0xFF065F46 : 0xFF1E293B, hasCustom ? 0xFF10B981 : 0xFF475569, 0xFFE2E8F0, spAllowed, mouseX, mouseY, () -> {
+            ClientPlayNetworking.send(new McGymPayloads.EquipKitPayload(selKit.id, true, false));
+            toast("Saved your " + selKit.displayName + " hotbar!");
+        });
+        ry += 24;
 
         // Big Primary Button: Spawn Bot vs Me
         String spawnLabel = cfg.botPassiveDummy ? "▶ Spawn Static Shield Dummy" : "▶ Spawn Bot (1v1 vs Me)";
-        drawActionButton(g, rightX, ry, rightW, 24, spawnLabel, 0xFF059669, 0xFF10B981, 0xFFFFFFFF, spAllowed, mouseX, mouseY, () -> {
+        drawActionButton(g, rightX, ry, rightW, 23, spawnLabel, 0xFF059669, 0xFF10B981, 0xFFFFFFFF, spAllowed, mouseX, mouseY, () -> {
             McGymClient.sendSpawn(false);
             this.onClose();
         });
-        ry += 28;
+        ry += 27;
 
         // Secondary Primary Button: Spawn 1v1 Mirror (or Showcase Bot vs Dummy!)
         String mirrorLabel = (selKit == McGymKit.STUN_SHOWCASE)
             ? "⚡ Spawn Showcase vs Shield Dummy"
             : "⚔ Spawn 1v1 Mirror (2 Bots)";
-        drawActionButton(g, rightX, ry, rightW, 22, mirrorLabel, 0xFF0284C7, 0xFF38BDF8, 0xFFFFFFFF, spAllowed, mouseX, mouseY, () -> {
+        drawActionButton(g, rightX, ry, rightW, 21, mirrorLabel, 0xFF0284C7, 0xFF38BDF8, 0xFFFFFFFF, spAllowed, mouseX, mouseY, () -> {
             McGymClient.sendSpawn(true);
             this.onClose();
         });
-        ry += 26;
+        ry += 25;
 
         // Half-width pair: Freeze/Resume | Despawn All
-        int halfR = (rightW - 4) / 2;
         boolean isPaused = McGymHudOverlay.getState().paused();
-        drawActionButton(g, rightX, ry, halfR, 21, isPaused ? "▶ Resume" : "⏸ Pause", 0xFFB45309, 0xFFF59E0B, 0xFFFFFFFF, spAllowed, mouseX, mouseY, () -> {
+        drawActionButton(g, rightX, ry, halfR, 20, isPaused ? "▶ Resume" : "⏸ Pause", 0xFFB45309, 0xFFF59E0B, 0xFFFFFFFF, spAllowed, mouseX, mouseY, () -> {
             ClientPlayNetworking.send(new McGymPayloads.SimpleActionPayload(McGymPayloads.SimpleActionPayload.ACTION_TOGGLE_PAUSE));
         });
-        drawActionButton(g, rightX + halfR + 4, ry, halfR, 21, "✕ Despawn All", 0xFFBE123C, 0xFFF43F5E, 0xFFFFFFFF, spAllowed, mouseX, mouseY, () -> {
+        drawActionButton(g, rightX + halfR + 4, ry, halfR, 20, "✕ Despawn All", 0xFFBE123C, 0xFFF43F5E, 0xFFFFFFFF, spAllowed, mouseX, mouseY, () -> {
             ClientPlayNetworking.send(new McGymPayloads.SimpleActionPayload(McGymPayloads.SimpleActionPayload.ACTION_DESPAWN_ALL));
             toast("Despawned all bots");
         });
-        ry += 25;
-
-        // Equip My Kit Only
-        drawActionButton(g, rightX, ry, rightW, 20, "Equip " + selKit.displayName + " Kit", 0xFF1E293B, 0xFF475569, 0xFFE2E8F0, spAllowed, mouseX, mouseY, () -> {
-            ClientPlayNetworking.send(new McGymPayloads.EquipKitPayload(selKit.id));
-            toast("Equipped " + selKit.displayName);
-        });
 
         // Footer bar: Keybind hints + Toast
-        int fy = py + PANEL_H - 18;
-        g.fill(px + 1, fy - 2, px + PANEL_W - 1, py + PANEL_H - 1, 0xFF0F172A);
+        int fy = py + ph - 18;
+        g.fill(px + 1, fy - 2, px + PANEL_W - 1, py + ph - 1, 0xFF0F172A);
         g.fill(px + 1, fy - 3, px + PANEL_W - 1, fy - 2, 0xFF1E293B);
         if (System.currentTimeMillis() < statusToastUntil && !statusToast.isEmpty()) {
             g.drawCenteredString(font, statusToast, px + PANEL_W / 2, fy + 3, 0xFF34D399);

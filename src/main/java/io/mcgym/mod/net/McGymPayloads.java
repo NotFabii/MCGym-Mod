@@ -23,7 +23,8 @@ public final class McGymPayloads {
         boolean autoEquipPlayer,
         boolean autoRespawn,
         boolean showcaseFastShield,
-        boolean passiveDummy
+        boolean passiveDummy,
+        int spawnDistance
     ) implements CustomPacketPayload {
         public static final Type<SpawnBotPayload> TYPE =
             new Type<>(Identifier.fromNamespaceAndPath(MOD_ID, "spawn_bot"));
@@ -39,6 +40,7 @@ public final class McGymPayloads {
                 buf.writeBoolean(p.autoRespawn);
                 buf.writeBoolean(p.showcaseFastShield);
                 buf.writeBoolean(p.passiveDummy);
+                buf.writeVarInt(p.spawnDistance);
             },
             buf -> new SpawnBotPayload(
                 buf.readUtf(),
@@ -49,7 +51,8 @@ public final class McGymPayloads {
                 buf.readBoolean(),
                 buf.readBoolean(),
                 buf.readBoolean(),
-                buf.readBoolean()
+                buf.readBoolean(),
+                buf.readVarInt()
             )
         );
 
@@ -76,12 +79,18 @@ public final class McGymPayloads {
         }
     }
 
-    public record EquipKitPayload(String kitId) implements CustomPacketPayload {
+    public record EquipKitPayload(String kitId, boolean saveLayout, boolean resetLayout) implements CustomPacketPayload {
         public static final Type<EquipKitPayload> TYPE =
             new Type<>(Identifier.fromNamespaceAndPath(MOD_ID, "equip_kit"));
 
-        public static final StreamCodec<FriendlyByteBuf, EquipKitPayload> CODEC =
-            StreamCodec.composite(ByteBufCodecs.STRING_UTF8, EquipKitPayload::kitId, EquipKitPayload::new);
+        public static final StreamCodec<FriendlyByteBuf, EquipKitPayload> CODEC = StreamCodec.of(
+            (buf, p) -> {
+                buf.writeUtf(p.kitId);
+                buf.writeBoolean(p.saveLayout);
+                buf.writeBoolean(p.resetLayout);
+            },
+            buf -> new EquipKitPayload(buf.readUtf(), buf.readBoolean(), buf.readBoolean())
+        );
 
         @Override
         public Type<? extends CustomPacketPayload> type() {

@@ -32,6 +32,7 @@ public final class McGymObsBuilder {
     public static void build(
         McGymBotPlayer self,
         Player opp,
+        Vec3 oppVelocity,
         McGymKit kit,
         Vec3 arenaOrigin,
         float arenaHalf,
@@ -91,7 +92,7 @@ public final class McGymObsBuilder {
         float relFwd = rdx * fwdX + rdz * fwdZ;
         float relRgt = rdx * rgtX + rdz * rgtZ;
 
-        Vec3 ov = opp.getDeltaMovement();
+        Vec3 ov = oppVelocity;
         float oppVfwd = (float) (ov.x * fwdX + ov.z * fwdZ);
         float oppVrgt = (float) (ov.x * rgtX + ov.z * rgtZ);
 

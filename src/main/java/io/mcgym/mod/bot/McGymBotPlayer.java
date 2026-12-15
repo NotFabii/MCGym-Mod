@@ -24,8 +24,8 @@ import java.util.function.Supplier;
 
 /**
  * Authentic Singleplayer-only ServerPlayer PvP Bot driven by a pure-Java MCGym neural network.
- * Uses 100% genuine Minecraft 1.21.11 player physics, combat, Elytra, Fireworks, Mace Smash,
- * Shield blocking, Potions, Wind Charges, Ender Pearls, and Totems of Undying.
+ * Matches MCSim's exact tick order (item_use -> movement/physics -> post-movement attack) and
+ * receives genuine vanilla Minecraft 1.21.11 knockback, Wind Burst I/II, and Wind Charge impulses.
  *
  * Strictly NEVER controls or modifies any human LocalPlayer!
  */
@@ -36,7 +36,7 @@ public final class McGymBotPlayer extends ServerPlayer {
     private final boolean deterministic;
     private final boolean passiveDummy;
     private final boolean showcaseFastShield;
-    private final Vec3 arenaOrigin;
+    private Vec3 arenaOrigin;
     private final float arenaHalf;
     private final float arenaHeight;
     private final Supplier<Player> targetSupplier;
@@ -50,6 +50,13 @@ public final class McGymBotPlayer extends ServerPlayer {
     private int itemSwapCd = 0;
     private int potionThrowCd = 0;
     private int prevSlot = 0;
+    private boolean dummyShieldWasOnCd = false;
+
+    private FireworkRocketEntity activeRocket = null;
+    private Vec3 pendingServerVelocity = null;
+    private Vec3 pendingExplosionImpulse = null;
+    private Vec3 prevOppPos = null;
+    private Vec3 trackedOppVel = Vec3.ZERO;
     private McGymBotConnection botConn;
 
     public McGymBotPlayer(
@@ -84,6 +91,20 @@ public final class McGymBotPlayer extends ServerPlayer {
 
     public McGymBotConnection getBotConnection() {
         return this.botConn;
+    }
+
+    public void queueServerVelocity(Vec3 vel) {
+        if (!passiveDummy) {
+            this.pendingServerVelocity = vel;
+        }
+    }
+
+    public void queueExplosionImpulse(Vec3 impulse) {
+        if (!passiveDummy) {
+            this.pendingExplosionImpulse = (this.pendingExplosionImpulse == null)
+                ? impulse
+                : this.pendingExplosionImpulse.add(impulse);
+        }
     }
 
     public void setPaused(boolean paused) {
@@ -140,19 +161,42 @@ public final class McGymBotPlayer extends ServerPlayer {
             this.setGameMode(GameType.SURVIVAL);
         }
 
+        // Apply queued vanilla knockback & explosion impulses (melee KB, Sprint-KB, Wind Burst I/II, Wind Charges)
+        if (pendingServerVelocity != null) {
+            this.setDeltaMovement(pendingServerVelocity);
+            if (pendingServerVelocity.y > 0.05) {
+                this.setOnGround(false);
+            }
+            pendingServerVelocity = null;
+        }
+        if (pendingExplosionImpulse != null) {
+            this.setDeltaMovement(this.getDeltaMovement().add(pendingExplosionImpulse));
+            if (pendingExplosionImpulse.y > 0.05) {
+                this.setOnGround(false);
+            }
+            pendingExplosionImpulse = null;
+        }
+
         if (noJumpDelay > 0) noJumpDelay--;
         if (fireworkTriggerCd > 0) fireworkTriggerCd--;
         if (itemSwapCd > 0) itemSwapCd--;
         if (potionThrowCd > 0) potionThrowCd--;
         if (activeFireworkTicks > 0) {
-            if (!this.isFallFlying() || this.onGround()) {
+            if (!this.isFallFlying() || this.onGround() || (activeRocket != null && !activeRocket.isAlive())) {
                 activeFireworkTicks = 0;
+                activeRocket = null;
             } else {
                 activeFireworkTicks--;
             }
         }
 
         Player target = targetSupplier.get();
+        updateOpponentVelocity(target);
+        updateDynamicArenaOrigin(target);
+
+        McGymAction deferredAttackAct = null;
+        int desiredSlot = this.getInventory().getSelectedSlot();
+
         if (paused || target == null || !target.isAlive() || target.isSpectator()) {
             this.xxa = 0.0f;
             this.zza = 0.0f;
@@ -163,22 +207,77 @@ public final class McGymBotPlayer extends ServerPlayer {
         } else if (passiveDummy) {
             tickPassiveShieldDummy(target);
         } else {
-            tickPolicyAI(target);
+            deferredAttackAct = preparePolicyTick(target);
+            desiredSlot = this.getInventory().getSelectedSlot();
         }
 
+        // Execute 100% vanilla MC 1.21.11 movement, gravity, Elytra glide, collision, eyeHeight & fallDistance
         super.tick();
         this.doTick();
 
-        // Keep head & body synced cleanly for smooth client rendering
+        // Sync head & body yaw cleanly for rendering
         this.setYHeadRot(this.getYRot());
+
+        // Resolve melee attack AFTER movement/physics (matches MCSim exact tick order: items -> move -> attack!)
+        if (deferredAttackAct != null && target != null && target.isAlive() && !this.isUsingItem()) {
+            resolvePostMoveAttack(target, deferredAttackAct);
+        }
+
+        if (desiredSlot != prevSlot) {
+            prevSlot = desiredSlot;
+        }
+
         if (passiveDummy) {
-            // Keep practice dummy anchored and immortal
+            // Keep practice dummy anchored and immortal; clamp shield disable ONCE on rising edge to 0.5s (10 ticks)
             this.setDeltaMovement(Vec3.ZERO);
             this.setPos(arenaOrigin.x, arenaOrigin.y, arenaOrigin.z);
             this.setHealth(this.getMaxHealth());
-            if (showcaseFastShield) {
-                clampShieldCooldown(this, 10);
+            ItemStack shieldRef = new ItemStack(Items.SHIELD);
+            boolean onCd = this.getCooldowns().isOnCooldown(shieldRef);
+            if (showcaseFastShield && onCd && !dummyShieldWasOnCd) {
+                this.getCooldowns().addCooldown(shieldRef, 10);
             }
+            dummyShieldWasOnCd = onCd;
+        }
+    }
+
+    private void updateOpponentVelocity(Player target) {
+        if (target == null || !target.isAlive()) {
+            prevOppPos = null;
+            trackedOppVel = Vec3.ZERO;
+            return;
+        }
+        if (target instanceof McGymBotPlayer) {
+            trackedOppVel = target.getDeltaMovement();
+            prevOppPos = target.position();
+            return;
+        }
+        // Real human ServerPlayer.getDeltaMovement() is (0,0,0) on server -> compute true per-tick delta!
+        Vec3 cur = target.position();
+        if (prevOppPos == null || cur.distanceToSqr(prevOppPos) > 25.0) {
+            trackedOppVel = Vec3.ZERO;
+        } else {
+            trackedOppVel = cur.subtract(prevOppPos);
+        }
+        prevOppPos = cur;
+    }
+
+    private void updateDynamicArenaOrigin(Player target) {
+        if (passiveDummy || target == null) return;
+        // Keep open-world singleplayer fights centered in the virtual arena so the bot never avoids phantom walls
+        double floorY = arenaOrigin.y;
+        if (this.onGround() && target.onGround()) {
+            floorY = Math.min(this.getY(), target.getY());
+        } else if (target.onGround()) {
+            floorY = target.getY();
+        }
+        if (kit == McGymKit.STUN_SHOWCASE) {
+            // In Stun Showcase, keep arena center anchored on target (matches dummy at (0,0,0) in MCSim!)
+            this.arenaOrigin = new Vec3(target.getX(), floorY, target.getZ());
+        } else {
+            double mx = 0.5 * (this.getX() + target.getX());
+            double mz = 0.5 * (this.getZ() + target.getZ());
+            this.arenaOrigin = new Vec3(mx, floorY, mz);
         }
     }
 
@@ -204,11 +303,11 @@ public final class McGymBotPlayer extends ServerPlayer {
         }
     }
 
-    private void tickPolicyAI(Player target) {
-        if (policy == null) return;
+    private McGymAction preparePolicyTick(Player target) {
+        if (policy == null) return null;
 
-        // 1. Build exact MCSim observation vector and run pure-Java neural inference
-        McGymObsBuilder.build(this, target, kit, arenaOrigin, arenaHalf, arenaHeight, obsBuf);
+        // 1. Build exact MCSim observation vector (with real opponent velocity!) and run pure-Java inference
+        McGymObsBuilder.build(this, target, trackedOppVel, kit, arenaOrigin, arenaHalf, arenaHeight, obsBuf);
         McGymAction act = policy.act(obsBuf, deterministic);
 
         // 2. Apply look rotation deltas
@@ -237,23 +336,43 @@ public final class McGymBotPlayer extends ServerPlayer {
         // 4. Right-click item usage (Shield, Bow, Crossbow, Potions, Wind Charge, Firework 3, Pearl, Eat, Elytra Swap)
         handleItemUse(act, desiredSlot);
 
-        // 5. Movement inputs (LocalPlayer.modifyInput equivalent)
+        // 5. Movement inputs (exact LocalPlayer.modifyInput without double-0.98 scaling!)
         this.setShiftKeyDown(act.sneak);
         boolean canSprint = act.forward > 0 && !act.sneak && !this.isUsingItem() && this.getFoodData().getFoodLevel() > 6;
         this.setSprinting(act.sprint && canSprint);
 
-        float strafe = act.strafe * 0.98f;
-        float forward = act.forward * 0.98f;
-        if (act.sneak) {
-            strafe *= 0.3f;
-            forward *= 0.3f;
+        float mx = act.strafe;
+        float mz = act.forward;
+        float lenSq = mx * mx + mz * mz;
+        if (lenSq > 1.0f) {
+            float inv = 1.0f / (float) Math.sqrt(lenSq);
+            mx *= inv;
+            mz *= inv;
         }
-        if (this.isUsingItem()) {
-            strafe *= 0.2f;
-            forward *= 0.2f;
+        if (lenSq > 0.0f) {
+            if (act.sneak) {
+                mx *= 0.3f;
+                mz *= 0.3f;
+            }
+            if (this.isUsingItem()) {
+                mx *= 0.2f;
+                mz *= 0.2f;
+            }
+            // LocalPlayer.modifyInputSpeedForSquareMovement (note: LivingEntity.applyInput applies 0.98f once!)
+            float len = (float) Math.sqrt(mx * mx + mz * mz);
+            if (len > 1e-6f) {
+                float dx = mx / len;
+                float dy = mz / len;
+                float ax = Math.abs(dx);
+                float ay = Math.abs(dy);
+                float ratio = (ay > ax) ? (ax / ay) : (ay / ax);
+                float scale = Math.min(len * (float) Math.sqrt(1.0f + ratio * ratio), 1.0f);
+                mx = dx * scale;
+                mz = dy * scale;
+            }
         }
-        this.xxa = strafe;
-        this.zza = forward;
+        this.xxa = mx;
+        this.zza = mz;
 
         // 6. Jump & Rising-edge Elytra deploy
         boolean jumpRising = act.jump && !prevJump;
@@ -271,31 +390,29 @@ public final class McGymBotPlayer extends ServerPlayer {
             if (!act.jump) noJumpDelay = 0;
         }
 
-        // 7. Melee Attack (only if not actively using item, exact 3.0-block raycast)
-        if (act.attack && !this.isUsingItem()) {
-            this.swing(InteractionHand.MAIN_HAND, true);
-            boolean inReach = McGymObsBuilder.rayHitsAabb(
-                target.getBoundingBox().inflate(0.1),
-                this.getEyePosition(),
-                this.getLookAngle(),
-                3.0
-            );
-            if (inReach) {
-                boolean wasBlocking = target.isBlocking();
-                this.attack(target);
-                // If Stun Showcase fast-shield mode is enabled, clamp target's 5s shield disable to 0.5s (10 ticks)
-                if (kit == McGymKit.STUN_SHOWCASE && showcaseFastShield && wasBlocking) {
-                    clampShieldCooldown(target, 10);
-                }
-            } else {
-                this.resetAttackStrengthTicker();
-            }
-        }
+        return act.attack ? act : null;
+    }
 
-        // Reset attack cooldown on hotbar change at end of tick (exact MC 1.21.11 / 26.4 Attribute Swapping parity!)
-        if (desiredSlot != prevSlot) {
+    private void resolvePostMoveAttack(Player target, McGymAction act) {
+        this.swing(InteractionHand.MAIN_HAND, true);
+        boolean inReach = McGymObsBuilder.rayHitsAabb(
+            target.getBoundingBox().inflate(0.12),
+            this.getEyePosition(),
+            this.getLookAngle(),
+            3.0
+        );
+        if (inReach) {
+            boolean wasBlocking = target.isBlocking();
+            this.attack(target);
+            // If Stun Showcase fast-shield mode is enabled, clamp target's 5s shield disable to 0.5s (10 ticks)
+            if (kit == McGymKit.STUN_SHOWCASE && showcaseFastShield && wasBlocking) {
+                ItemStack shieldRef = new ItemStack(Items.SHIELD);
+                if (target.getCooldowns().isOnCooldown(shieldRef)) {
+                    target.getCooldowns().addCooldown(shieldRef, 10);
+                }
+            }
+        } else {
             this.resetAttackStrengthTicker();
-            prevSlot = desiredSlot;
         }
     }
 
@@ -369,10 +486,10 @@ public final class McGymBotPlayer extends ServerPlayer {
                         this.getInventory().setItem(4, KitLoadout.fireworkDuration3(64));
                         main = this.getMainHandItem();
                     }
-                    // Spawn genuine vanilla Flight Duration 3 FireworkRocketEntity attached to the bot!
                     FireworkRocketEntity rocket = new FireworkRocketEntity(this.level(), main, this);
                     this.level().addFreshEntity(rocket);
                     main.shrink(1);
+                    activeRocket = rocket;
                     activeFireworkTicks = 44;
                     fireworkTriggerCd = 10;
                 }
@@ -401,6 +518,10 @@ public final class McGymBotPlayer extends ServerPlayer {
                     if (!this.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA)) {
                         this.stopFallFlying();
                         this.activeFireworkTicks = 0;
+                        if (activeRocket != null && activeRocket.isAlive()) {
+                            activeRocket.discard();
+                        }
+                        activeRocket = null;
                     }
                     itemSwapCd = 4;
                 }
@@ -458,15 +579,12 @@ public final class McGymBotPlayer extends ServerPlayer {
         return -1;
     }
 
-    private static void clampShieldCooldown(Player target, int ticks) {
-        ItemStack shieldRef = new ItemStack(Items.SHIELD);
-        if (target.getCooldowns().isOnCooldown(shieldRef)) {
-            target.getCooldowns().addCooldown(shieldRef, ticks);
-        }
-    }
-
     @Override
     public void die(DamageSource source) {
+        if (activeRocket != null && activeRocket.isAlive()) {
+            activeRocket.discard();
+        }
+        activeRocket = null;
         super.die(source);
         BotManager.onBotDied(this);
     }

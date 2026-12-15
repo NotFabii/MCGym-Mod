@@ -26,6 +26,8 @@ public final class McGymConfig {
     public boolean botPassiveDummy = false;   // Optional: spawn static shield dummy for your own practice
     public String botName = "MCGym_Bot";
     public float arenaHalfSize = 24.0f;
+    public int spawnDistance = 28;            // Default +20 blocks further away for comfortable prep time
+    public Map<String, Map<String, Integer>> customHotbars = new HashMap<>();
 
     public McGymKit getKit() {
         return McGymKit.fromId(selectedKit);
@@ -49,6 +51,8 @@ public final class McGymConfig {
                 McGymConfig cfg = GSON.fromJson(Files.readString(file), McGymConfig.class);
                 if (cfg != null) {
                     if (cfg.selectedModels == null) cfg.selectedModels = new HashMap<>();
+                    if (cfg.customHotbars == null) cfg.customHotbars = new HashMap<>();
+                    if (cfg.spawnDistance < 6 || cfg.spawnDistance > 60) cfg.spawnDistance = 28;
                     if (cfg.botName == null || cfg.botName.isBlank()) cfg.botName = "MCGym_Bot";
                     return cfg;
                 }

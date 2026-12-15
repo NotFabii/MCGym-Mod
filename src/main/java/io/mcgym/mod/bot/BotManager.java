@@ -45,7 +45,8 @@ public final class BotManager {
         boolean autoEquipPlayer,
         boolean autoRespawnEnabled,
         boolean showcaseFastShield,
-        boolean passiveDummy
+        boolean passiveDummy,
+        int spawnDistance
     ) {
         if (!SingleplayerGuard.isAllowed(host)) {
             host.sendSystemMessage(Component.literal("[MCGym] Blocked: Bots can only be spawned in Singleplayer!").withStyle(ChatFormatting.RED));
@@ -66,15 +67,18 @@ public final class BotManager {
         }
 
         if (autoEquipPlayer) {
-            KitLoadout.equip(host, kit, false);
+            KitLoadout.equip(host, kit, false, true);
         }
 
         Vec3 look = host.getLookAngle();
         double horizLen = Math.hypot(look.x, look.z);
         double dirX = horizLen > 1e-4 ? look.x / horizLen : 0.0;
         double dirZ = horizLen > 1e-4 ? look.z / horizLen : 1.0;
-        double spawnDist = (kit == McGymKit.MACE || kit == McGymKit.STUN_SHOWCASE) ? 10.0 : 6.0;
-        Vec3 spawnPos = new Vec3(host.getX() + dirX * spawnDist, host.getY(), host.getZ() + dirZ * spawnDist);
+        double spawnDist = Math.max(6.0, Math.min(60.0, spawnDistance));
+        double sx = host.getX() + dirX * spawnDist;
+        double sz = host.getZ() + dirZ * spawnDist;
+        double sy = findSafeGroundY((ServerLevel) host.level(), sx, host.getY(), sz);
+        Vec3 spawnPos = new Vec3(sx, sy, sz);
         Vec3 arenaOrigin = passiveDummy ? spawnPos : host.position().add(spawnPos).scale(0.5);
 
         String cleanName = sanitizeName(botName, "MCGym_Bot");
@@ -85,17 +89,17 @@ public final class BotManager {
             kit, policy, label, deterministic, passiveDummy, showcaseFastShield, arenaOrigin,
             () -> host
         );
-        KitLoadout.equip(bot, kit, passiveDummy);
+        KitLoadout.equip(bot, kit, passiveDummy, false);
         ACTIVE_BOTS.add(bot);
         globalPaused = false;
 
         pendingRespawn = () -> spawnSingle(
             host, kit, preferredModel, botName, deterministic, autoEquipPlayer,
-            autoRespawnEnabled, showcaseFastShield, passiveDummy
+            autoRespawnEnabled, showcaseFastShield, passiveDummy, spawnDistance
         );
 
         host.sendSystemMessage(Component.literal(
-            "[MCGym] Spawned " + cleanName + " (" + kit.displayName + " • " + label + ")"
+            "[MCGym] Spawned " + cleanName + " (" + kit.displayName + " • " + (int) spawnDist + "m away)"
         ).withStyle(ChatFormatting.AQUA));
         syncHud(server, host);
     }
@@ -295,6 +299,26 @@ public final class BotManager {
             primary.getAbsorptionAmount(),
             primary.getHudStateLabel()
         ));
+    }
+
+    private static double findSafeGroundY(ServerLevel level, double x, double refY, double z) {
+        int bx = (int) Math.floor(x);
+        int bz = (int) Math.floor(z);
+        int baseY = (int) Math.floor(refY);
+        for (int dy = 0; dy <= 8; dy++) {
+            for (int sign : (dy == 0 ? new int[]{0} : new int[]{1, -1})) {
+                int y = baseY + dy * sign;
+                var feet = new net.minecraft.core.BlockPos(bx, y, bz);
+                var head = feet.above();
+                var floor = feet.below();
+                if (!level.getBlockState(floor).getCollisionShape(level, floor).isEmpty()
+                    && level.getBlockState(feet).getCollisionShape(level, feet).isEmpty()
+                    && level.getBlockState(head).getCollisionShape(level, head).isEmpty()) {
+                    return y;
+                }
+            }
+        }
+        return refY;
     }
 
     private static String sanitizeName(String raw, String fallback) {

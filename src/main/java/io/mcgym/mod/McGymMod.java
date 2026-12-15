@@ -60,7 +60,8 @@ public final class McGymMod implements ModInitializer {
                     BotManager.spawnSingle(
                         player, kit, payload.modelFile(), payload.botName(),
                         payload.deterministic(), payload.autoEquipPlayer(),
-                        payload.autoRespawn(), payload.showcaseFastShield(), payload.passiveDummy()
+                        payload.autoRespawn(), payload.showcaseFastShield(), payload.passiveDummy(),
+                        payload.spawnDistance()
                     );
                 }
             });
@@ -91,8 +92,17 @@ public final class McGymMod implements ModInitializer {
             ctx.server().execute(() -> {
                 if (!SingleplayerGuard.isAllowed(player)) return;
                 McGymKit kit = McGymKit.fromId(payload.kitId());
-                KitLoadout.equip(player, kit, false);
-                player.sendSystemMessage(Component.literal("[MCGym] Equipped " + kit.displayName + " kit.").withStyle(ChatFormatting.GREEN));
+                if (payload.resetLayout()) {
+                    KitLoadout.resetLayout(kit);
+                    KitLoadout.equip(player, kit, false, false);
+                    player.sendSystemMessage(Component.literal("[MCGym] Reset hotbar layout for " + kit.displayName + ".").withStyle(ChatFormatting.YELLOW));
+                } else if (payload.saveLayout()) {
+                    int n = KitLoadout.saveLayoutFromPlayer(player, kit);
+                    player.sendSystemMessage(Component.literal("[MCGym] Saved your custom " + kit.displayName + " hotbar (" + n + " items)!").withStyle(ChatFormatting.GREEN));
+                } else {
+                    KitLoadout.equip(player, kit, false, true);
+                    player.sendSystemMessage(Component.literal("[MCGym] Equipped " + kit.displayName + " kit.").withStyle(ChatFormatting.GREEN));
+                }
             });
         });
 
@@ -133,9 +143,17 @@ public final class McGymMod implements ModInitializer {
                             ServerPlayer p = c.getSource().getPlayerOrException();
                             if (!SingleplayerGuard.isAllowed(p)) return 0;
                             McGymKit k = McGymKit.fromId(StringArgumentType.getString(c, "kit"));
-                            KitLoadout.equip(p, k, false);
+                            KitLoadout.equip(p, k, false, true);
                             return 1;
                         })))
+                .then(Commands.literal("savelayout")
+                    .executes(c -> {
+                        ServerPlayer p = c.getSource().getPlayerOrException();
+                        if (!SingleplayerGuard.isAllowed(p)) return 0;
+                        int n = KitLoadout.saveLayoutFromPlayer(p, CONFIG.getKit());
+                        p.sendSystemMessage(Component.literal("[MCGym] Saved custom " + CONFIG.getKit().displayName + " layout (" + n + " items).").withStyle(ChatFormatting.GREEN));
+                        return 1;
+                    }))
             );
         });
     }
@@ -149,7 +167,7 @@ public final class McGymMod implements ModInitializer {
         if (mirror) {
             BotManager.spawnMirror(p, kit, modelFile, CONFIG.deterministic, CONFIG.autoRespawnBot, CONFIG.showcaseFastShield);
         } else {
-            BotManager.spawnSingle(p, kit, modelFile, CONFIG.botName, CONFIG.deterministic, CONFIG.autoEquipPlayerKit, CONFIG.autoRespawnBot, CONFIG.showcaseFastShield, CONFIG.botPassiveDummy);
+            BotManager.spawnSingle(p, kit, modelFile, CONFIG.botName, CONFIG.deterministic, CONFIG.autoEquipPlayerKit, CONFIG.autoRespawnBot, CONFIG.showcaseFastShield, CONFIG.botPassiveDummy, CONFIG.spawnDistance);
         }
         return 1;
     }

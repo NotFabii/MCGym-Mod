@@ -131,7 +131,8 @@ public final class McGymClient implements ClientModInitializer {
             cfg.autoEquipPlayerKit,
             cfg.autoRespawnBot,
             cfg.showcaseFastShield,
-            cfg.botPassiveDummy
+            cfg.botPassiveDummy,
+            cfg.spawnDistance
         ));
     }
 }

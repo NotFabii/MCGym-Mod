@@ -1,5 +1,6 @@
 package io.mcgym.mod.bot;
 
+import io.mcgym.mod.McGymMod;
 import io.mcgym.mod.policy.McGymKit;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
@@ -18,15 +19,172 @@ import net.minecraft.world.item.component.Fireworks;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.Enchantments;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Equips exact MCTiers 1.21.11 PvP kits matching MCSim hotbar slot layouts 1:1.
+ * Supports saving & restoring the human player's custom hotbar/offhand arrangement per kit!
  */
 public final class KitLoadout {
+    private static final int SLOT_OFFHAND = -1;
+    private static final int SLOT_CHEST = -2;
+
     private KitLoadout() {}
 
     public static void equip(ServerPlayer player, McGymKit kit, boolean asDummy) {
+        equip(player, kit, asDummy, false);
+    }
+
+    public static void equip(ServerPlayer player, McGymKit kit, boolean asDummy, boolean useCustomLayout) {
+        equipDefault(player, kit, asDummy);
+        if (useCustomLayout && !asDummy && McGymMod.CONFIG != null) {
+            Map<String, Integer> saved = McGymMod.CONFIG.customHotbars.get(kit.id);
+            if (saved != null && !saved.isEmpty()) {
+                applySavedLayout(player, saved);
+            }
+        }
+    }
+
+    /**
+     * Captures the player's current inventory/hotbar/offhand/chest slot positions for `kit`
+     * so future equips & auto-equips immediately restore their exact preferred sorting!
+     */
+    public static int saveLayoutFromPlayer(ServerPlayer player, McGymKit kit) {
+        Map<String, Integer> map = new HashMap<>();
+        for (int i = 0; i < 36; i++) {
+            String tag = tagForStack(player.getInventory().getItem(i));
+            if (tag != null && !map.containsKey(tag)) {
+                map.put(tag, i);
+            }
+        }
+        String offTag = tagForStack(player.getOffhandItem());
+        if (offTag != null) map.put(offTag, SLOT_OFFHAND);
+        String chestTag = tagForStack(player.getItemBySlot(EquipmentSlot.CHEST));
+        if (chestTag != null && (chestTag.equals("elytra") || chestTag.equals("netherite_chestplate"))) {
+            map.put(chestTag, SLOT_CHEST);
+        }
+        if (!map.isEmpty()) {
+            McGymMod.CONFIG.customHotbars.put(kit.id, map);
+            McGymMod.saveConfig();
+        }
+        return map.size();
+    }
+
+    public static void resetLayout(McGymKit kit) {
+        if (McGymMod.CONFIG != null) {
+            McGymMod.CONFIG.customHotbars.remove(kit.id);
+            McGymMod.saveConfig();
+        }
+    }
+
+    private static void applySavedLayout(ServerPlayer player, Map<String, Integer> saved) {
+        // Collect all current inventory items + offhand (+ chestplate/elytra if swapped in layout)
+        List<ItemStack> pool = new ArrayList<>();
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = player.getInventory().getItem(i);
+            if (!st.isEmpty()) {
+                pool.add(st.copy());
+                player.getInventory().setItem(i, ItemStack.EMPTY);
+            }
+        }
+        ItemStack off = player.getOffhandItem();
+        if (!off.isEmpty()) {
+            pool.add(off.copy());
+            player.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
+        }
+        boolean swapChest = saved.containsValue(SLOT_CHEST);
+        if (swapChest) {
+            ItemStack ch = player.getItemBySlot(EquipmentSlot.CHEST);
+            if (!ch.isEmpty() && (ch.is(Items.ELYTRA) || ch.is(Items.NETHERITE_CHESTPLATE))) {
+                pool.add(ch.copy());
+                player.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY);
+            }
+        }
+
+        // First place items that have an explicit saved slot
+        List<ItemStack> leftover = new ArrayList<>();
+        boolean[] usedSlot = new boolean[36];
+        boolean usedOffhand = false;
+        boolean usedChest = !swapChest;
+
+        for (ItemStack st : pool) {
+            String tag = tagForStack(st);
+            Integer targetSlot = (tag != null) ? saved.get(tag) : null;
+            if (targetSlot != null) {
+                if (targetSlot == SLOT_OFFHAND && !usedOffhand) {
+                    player.setItemSlot(EquipmentSlot.OFFHAND, st);
+                    usedOffhand = true;
+                    continue;
+                } else if (targetSlot == SLOT_CHEST && !usedChest) {
+                    player.setItemSlot(EquipmentSlot.CHEST, st);
+                    usedChest = true;
+                    continue;
+                } else if (targetSlot >= 0 && targetSlot < 36 && !usedSlot[targetSlot]) {
+                    player.getInventory().setItem(targetSlot, st);
+                    usedSlot[targetSlot] = true;
+                    continue;
+                }
+            }
+            leftover.add(st);
+        }
+
+        // Fill remaining items (e.g. extra splash potions) into empty inventory slots cleanly
+        for (ItemStack st : leftover) {
+            if (!usedChest && (st.is(Items.ELYTRA) || st.is(Items.NETHERITE_CHESTPLATE))) {
+                player.setItemSlot(EquipmentSlot.CHEST, st);
+                usedChest = true;
+                continue;
+            }
+            for (int i = 0; i < 36; i++) {
+                if (!usedSlot[i]) {
+                    player.getInventory().setItem(i, st);
+                    usedSlot[i] = true;
+                    break;
+                }
+            }
+        }
+        player.getInventory().setSelectedSlot(0);
+    }
+
+    private static String tagForStack(ItemStack st) {
+        if (st == null || st.isEmpty()) return null;
+        if (st.is(Items.DIAMOND_SWORD)) return "diamond_sword";
+        if (st.is(Items.DIAMOND_AXE)) return "diamond_axe";
+        if (st.is(Items.NETHERITE_SWORD)) return "netherite_sword";
+        if (st.is(Items.NETHERITE_AXE)) return "netherite_axe";
+        if (st.is(Items.CROSSBOW)) return "crossbow";
+        if (st.is(Items.BOW)) return "bow";
+        if (st.is(Items.ARROW)) return "arrow";
+        if (st.is(Items.SHIELD)) return "shield";
+        if (st.is(Items.TOTEM_OF_UNDYING)) return "totem";
+        if (st.is(Items.WIND_CHARGE)) return "wind_charge";
+        if (st.is(Items.FIREWORK_ROCKET)) return "firework_rocket";
+        if (st.is(Items.ENDER_PEARL)) return "ender_pearl";
+        if (st.is(Items.GOLDEN_APPLE)) return "golden_apple";
+        if (st.is(Items.GOLDEN_CARROT)) return "golden_carrot";
+        if (st.is(Items.ELYTRA)) return "elytra";
+        if (st.is(Items.NETHERITE_CHESTPLATE)) return "netherite_chestplate";
+        if (st.is(Items.MACE)) {
+            String desc = st.getEnchantments().toString().toLowerCase();
+            return desc.contains("breach") ? "mace_breach" : "mace_density";
+        }
+        if (st.is(Items.SPLASH_POTION)) {
+            PotionContents pc = st.get(DataComponents.POTION_CONTENTS);
+            if (pc != null && pc.potion().isPresent()) {
+                String pName = pc.potion().get().getRegisteredName().toLowerCase();
+                if (pName.contains("swiftness")) return "pot_speed";
+                if (pName.contains("strength")) return "pot_strength";
+                if (pName.contains("healing")) return "pot_heal";
+            }
+            return "pot_heal";
+        }
+        return null;
+    }
+
+    private static void equipDefault(ServerPlayer player, McGymKit kit, boolean asDummy) {
         HolderLookup.RegistryLookup<Enchantment> ench =
             player.level().registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
 

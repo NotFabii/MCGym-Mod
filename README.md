@@ -35,9 +35,9 @@ This mod is strictly designed for offline practice and AI showcases:
 ## Installation
 
 1. Install **Fabric Loader** (`>=0.16.0`) and **Fabric API** for **Minecraft `1.21.11`**.
-2. Download `mcgym-bots-1.0.0+1.21.11.jar` from the [Releases](https://github.com/NotFabii/MCGym-Mod/releases) page and place it in your `mods/` folder.
+2. Download `mcgym-bots-1.0.1+1.21.11.jar` from the [Releases](https://github.com/NotFabii/MCGym-Mod/releases) page and place it in your `mods/` folder.
 3. Place your exported `.mcgym` policy files inside `<minecraft_dir>/config/mcgym/models/` (you can click **Open Folder** directly inside the in-game menu).
-4. Join any **Singleplayer** world and press **`G`**.
+4. Join any **Singleplayer** world and press **`G`**. You can pre-equip your chosen kit, rearrange your hotbar/offhand to your preference, click **Save Layout** (saved per kit), adjust **Spawn Distance** (`28m` default), and then spawn the bot.
 
 ---
 
@@ -52,7 +52,7 @@ All keybinds are rebindable in Minecraft Controls under **MCGym Singleplayer Bot
 | **`N`** | Despawn All Bots |
 | **`V`** | Pause / Resume Bot AI |
 
-Singleplayer slash commands are also available: `/mcgym spawn [kit]`, `/mcgym mirror [kit]`, `/mcgym despawn`, `/mcgym pause`, `/mcgym kit <kit>`.
+Singleplayer slash commands are also available: `/mcgym spawn [kit]`, `/mcgym mirror [kit]`, `/mcgym despawn`, `/mcgym pause`, `/mcgym kit <kit>`, `/mcgym savelayout [kit]`.
 
 ---
 
@@ -64,7 +64,7 @@ Requires **JDK 21+** and **Gradle 9+**:
 gradle build
 ```
 
-The remapped Fabric JAR is output to `build/libs/mcgym-bots-1.0.0+1.21.11.jar`.
+The remapped Fabric JAR is output to `build/libs/mcgym-bots-1.0.1+1.21.11.jar`.
 
 ---
 
